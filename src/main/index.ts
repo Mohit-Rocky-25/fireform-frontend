@@ -3,7 +3,6 @@ import { join } from 'path'
 import { existsSync, mkdirSync } from 'fs'
 import type { ChildProcess } from 'child_process'
 import { spawn } from 'child_process'
-import { ensureOllamaService, stopOwnedOllama } from './ollama'
 import {
   cancelGgufDownload,
   deleteGgufModel,
@@ -23,6 +22,10 @@ import {
 import { captureAppLog, exportLogs, getLogDir, openLogFile, readRecentLog } from './logs'
 
 app.setName('FireForm')
+
+// Two copies would need the same port and database, so a second one closes and shows the first.
+const isFirstCopy = app.requestSingleInstanceLock()
+if (!isFirstCopy) app.quit()
 
 let backendProcess: ChildProcess | null = null
 let mainWindow: BrowserWindow | null = null
@@ -162,8 +165,8 @@ async function startLocalInference(): Promise<ActiveLlamaServer | null> {
     return null
   }
 
-  // Fallback for setups without a bundled llama-server binary
-  await ensureOllamaService()
+  // Fallback is always llama.cpp; no bundled Ollama auto-start or silent install.
+  // Users running in dev or with an external server (llama.cpp or Ollama) configure it via backend/Settings.
   return null
 }
 
@@ -423,7 +426,14 @@ function createWindow(): void {
   }
 }
 
+app.on('second-instance', () => {
+  if (!mainWindow) return
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.focus()
+})
+
 app.whenReady().then(async () => {
+  if (!isFirstCopy) return
   captureAppLog()
   buildMenu()
   registerDesktopIpcHandlers()
@@ -433,9 +443,10 @@ app.whenReady().then(async () => {
       app.dock.setIcon(dockIconPath)
     }
   }
-  const llamaServer = await startLocalInference()
-  startBackend(llamaServer)
+  // Loading the model can take up to 45 seconds, so show the loading screen first.
   createWindow()
+  const llamaServer = await startLocalInference()
+  if (!quitting) startBackend(llamaServer)
 })
 
 app.on('before-quit', () => {
@@ -456,7 +467,6 @@ app.on('will-quit', () => {
     backendProcess = null
   }
   stopOwnedLlamaServer()
-  stopOwnedOllama()
 })
 
 app.on('window-all-closed', () => {
